@@ -1,0 +1,29 @@
+# Maven build output
+/target/
+/build/
+
+# Logs
+/logs/
+/*.log
+
+# Reports
+/reports/*
+
+# VSCode settings
+.vscode/
+*.code-workspace
+
+# OS-specific files
+.DS_Store
+Thumbs.db
+
+.classpath
+.project
+.settings/
+
+# Dependency libraries 
+lib/*.jar
+
+# Configuration files 
+src/main/resources/config/application.properties
+src/main/resources/config/database.properties
