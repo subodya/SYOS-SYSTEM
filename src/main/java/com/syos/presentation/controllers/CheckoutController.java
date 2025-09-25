@@ -8,6 +8,8 @@ import com.syos.domain.entities.*;
 import com.syos.domain.valueobjects.*;
 import com.syos.infrastructure.utils.StringUtils;
 import com.syos.infrastructure.utils.ValidationUtils;
+import com.syos.presentation.validation.ItemExistsValidator;
+import com.syos.presentation.validation.StockAvailabilityValidator;
 import com.syos.presentation.validation.ValidationChain;
 import java.util.List;
 import java.util.ArrayList;
@@ -195,9 +197,27 @@ public class CheckoutController {
     }
     
     private ValidationChain createValidationChain(boolean isWebTransaction) throws SQLException {
-        return new ValidationChain(componentFactory.createItemRepository(), 
-                                 componentFactory.createInventoryRepository(), 
-                                 isWebTransaction);
+        try {
+            // Create concrete validation handlers
+            ItemExistsValidator itemExistsValidator = new ItemExistsValidator(
+                componentFactory.createItemRepository()
+            );
+            
+            StockAvailabilityValidator stockValidator = new StockAvailabilityValidator(
+                componentFactory.createInventoryRepository(), 
+                isWebTransaction
+            );
+            
+            // Chain the validators: ItemExists -> StockAvailability
+            itemExistsValidator.setNext(stockValidator);
+            
+            // Create validation chain with the first handler
+            return new ValidationChain(itemExistsValidator);
+            
+        } catch (SQLException e) {
+            LOGGER.log(Level.SEVERE, "Failed to create validation chain", e);
+            throw e;
+        }
     }
     
     // ============================================================================
