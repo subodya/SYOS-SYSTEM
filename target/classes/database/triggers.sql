@@ -51,7 +51,7 @@ BEGIN
     
     -- Exit if shelves are already adequately stocked
     IF pos_needed = 0 AND web_needed = 0 THEN
-        LEAVE sp_reshelve_item;
+        RETURN;
     END IF;
     
     -- Cursor for available batches with intelligent prioritization
@@ -203,7 +203,7 @@ BEGIN
           AND si.status = 'STORE' 
           AND si.quantity > 0;
     
-    DECLARE CONTINUE HANDLER FOR NOT FOUND SET done = FALSE;
+    DECLARE CONTINUE HANDLER FOR NOT FOUND SET done = TRUE;
     
     START TRANSACTION;
     
@@ -296,7 +296,35 @@ BEGIN
         CALL sp_reshelve_item(NEW.item_code);
     END IF;
 END//
+-- Trigger for inventory validation on insert
+CREATE TRIGGER trg_validate_store_inventory
+    BEFORE INSERT ON store_inventory
+    FOR EACH ROW
+BEGIN
+    -- Quantity check
+    IF NEW.quantity < 0 THEN
+        SIGNAL SQLSTATE '45000'
+        SET MESSAGE_TEXT = 'Inventory quantity cannot be negative';
+    END IF;
 
+    -- Cost price check
+    IF NEW.cost_price < 0 THEN
+        SIGNAL SQLSTATE '45000'
+        SET MESSAGE_TEXT = 'Cost price cannot be negative';
+    END IF;
+
+    -- Expiry must be after purchase
+    IF NEW.expiry_date IS NOT NULL AND NEW.expiry_date <= NEW.purchase_date THEN
+        SIGNAL SQLSTATE '45000'
+        SET MESSAGE_TEXT = 'Expiry date must be after purchase date';
+    END IF;
+
+    -- Purchase date must not be in the future
+    IF NEW.purchase_date > CURDATE() THEN
+        SIGNAL SQLSTATE '45000'
+        SET MESSAGE_TEXT = 'Purchase date cannot be in the future';
+    END IF;
+END//
 -- Trigger for inventory quantity validation
 CREATE TRIGGER trg_validate_inventory_quantity
     BEFORE UPDATE ON store_inventory
@@ -307,13 +335,29 @@ BEGIN
         SIGNAL SQLSTATE '45000' 
         SET MESSAGE_TEXT = 'Inventory quantity cannot be negative';
     END IF;
-    
+    -- Prevent negative cost price
+    IF NEW.cost_price < 0 THEN
+    SIGNAL SQLSTATE '45000'
+    SET MESSAGE_TEXT = 'Cost price cannot be negative';
+    END IF;
+    -- Expiry must be after purchase
+    IF NEW.expiry_date IS NOT NULL AND NEW.expiry_date <= NEW.purchase_date THEN
+        SIGNAL SQLSTATE '45000'
+        SET MESSAGE_TEXT = 'Expiry date must be after purchase date';
+    END IF;
+
+    -- Purchase date must not be in the future
+    IF NEW.purchase_date > CURDATE() THEN
+        SIGNAL SQLSTATE '45000'
+        SET MESSAGE_TEXT = 'Purchase date cannot be in the future';
+    END IF;
+
     -- Update timestamp
     SET NEW.updated_date = CURRENT_TIMESTAMP;
 END//
 
 -- Trigger for bill validation
-CREATE TRIGGER trg_validate_bill_amounts
+CREATE TRIGGER trg_validate_bill_amounts_insert
     BEFORE INSERT ON bills
     FOR EACH ROW
 BEGIN
@@ -330,6 +374,26 @@ BEGIN
     END IF;
     
     -- Validate discount doesn't exceed total
+    IF NEW.discount_amount > NEW.total_amount THEN
+        SIGNAL SQLSTATE '45000' 
+        SET MESSAGE_TEXT = 'Discount amount cannot exceed total amount';
+    END IF;
+END//
+-- For update
+CREATE TRIGGER trg_validate_bill_amounts_update
+    BEFORE UPDATE ON bills
+    FOR EACH ROW
+BEGIN
+    IF NEW.change_amount != (NEW.cash_tendered - NEW.total_amount + NEW.discount_amount) THEN
+        SIGNAL SQLSTATE '45000' 
+        SET MESSAGE_TEXT = 'Invalid change calculation in bill';
+    END IF;
+
+    IF NEW.cash_tendered < (NEW.total_amount - NEW.discount_amount) THEN
+        SIGNAL SQLSTATE '45000' 
+        SET MESSAGE_TEXT = 'Insufficient cash tendered';
+    END IF;
+
     IF NEW.discount_amount > NEW.total_amount THEN
         SIGNAL SQLSTATE '45000' 
         SET MESSAGE_TEXT = 'Discount amount cannot exceed total amount';
@@ -399,19 +463,18 @@ DELIMITER ;
 -- Note: Event scheduler must be enabled: SET GLOBAL event_scheduler = ON;
 CREATE EVENT IF NOT EXISTS evt_daily_maintenance
 ON SCHEDULE EVERY 1 DAY
-STARTS (TIMESTAMP(CURDATE()) + INTERVAL 1 DAY + INTERVAL 2 HOUR)
+STARTS TIMESTAMP(CURRENT_DATE) + INTERVAL 2 HOUR
 DO
   CALL sp_daily_maintenance();
 
+
 -- Hourly stock level check during business hours
-CREATE EVENT IF NOT EXISTS evt_hourly_stock_check
-ON SCHEDULE EVERY 1 HOUR
-STARTS (TIMESTAMP(CURDATE()) + INTERVAL 8 HOUR)
-ENDS (TIMESTAMP(CURDATE()) + INTERVAL 22 HOUR)
-DO
-  BEGIN
+DELIMITER //
+
+CREATE PROCEDURE sp_hourly_stock_check()
+BEGIN
     DECLARE low_stock_count INT DEFAULT 0;
-    
+
     SELECT COUNT(*) INTO low_stock_count
     FROM (
         SELECT i.item_code
@@ -422,16 +485,24 @@ DO
         WHERE i.is_active = TRUE
         GROUP BY i.item_code, i.reorder_level
         HAVING COALESCE(SUM(si.quantity), 0) <= i.reorder_level
-    ) as low_stock_items;
-    
+    ) AS low_stock_items;
+
     IF low_stock_count > 0 THEN
         INSERT INTO audit_log (table_name, operation, record_id, new_values, changed_by)
-        VALUES ('stock_alert', 'INSERT', CONCAT('ALERT_', CURDATE(), '_', HOUR(NOW())), 
+        VALUES ('stock_alert', 'INSERT', CONCAT('ALERT_', CURDATE(), '_', HOUR(NOW())),
                 JSON_OBJECT('low_stock_items', low_stock_count, 'alert_time', NOW()), 
                 'SYSTEM_MONITOR');
     END IF;
-  END;
+END //
 
+DELIMITER ;
+
+-- Step 2: Create the event to call the procedure
+CREATE EVENT IF NOT EXISTS evt_hourly_stock_check
+ON SCHEDULE EVERY 1 HOUR
+STARTS CURRENT_TIMESTAMP + INTERVAL 1 HOUR
+DO
+  CALL sp_hourly_stock_check();
 -- ============================================================================
 -- INDEXES FOR PERFORMANCE OPTIMIZATION
 -- ============================================================================

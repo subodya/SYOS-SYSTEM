@@ -6,8 +6,6 @@ import com.syos.application.factories.ComponentFactory;
 import com.syos.application.dto.BillItemRequest;
 import com.syos.domain.entities.*;
 import com.syos.domain.valueobjects.*;
-import com.syos.infrastructure.utils.StringUtils;
-import com.syos.infrastructure.utils.ValidationUtils;
 import com.syos.presentation.validation.ItemExistsValidator;
 import com.syos.presentation.validation.StockAvailabilityValidator;
 import com.syos.presentation.validation.ValidationChain;

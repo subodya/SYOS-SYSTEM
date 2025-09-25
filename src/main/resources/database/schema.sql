@@ -121,9 +121,6 @@ CREATE TABLE store_inventory (
     CONSTRAINT chk_cost_price_non_negative CHECK (cost_price >= 0),
     CONSTRAINT chk_expiry_after_purchase CHECK (
         expiry_date IS NULL OR expiry_date > purchase_date
-    ),
-    CONSTRAINT chk_purchase_date_not_future CHECK (
-        purchase_date <= CURDATE()
     )
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
 COMMENT='Batch-wise inventory tracking with FIFO and expiry management';
@@ -197,13 +194,8 @@ CREATE TABLE bills (
     CONSTRAINT chk_discount_amount_non_negative CHECK (discount_amount >= 0),
     CONSTRAINT chk_cash_tendered_non_negative CHECK (cash_tendered >= 0),
     CONSTRAINT chk_change_amount_non_negative CHECK (change_amount >= 0),
-    CONSTRAINT chk_discount_not_exceed_total CHECK (discount_amount <= total_amount),
-    CONSTRAINT chk_change_calculation CHECK (
-        change_amount = cash_tendered - (total_amount - discount_amount)
-    ),
-    CONSTRAINT chk_web_requires_customer CHECK (
-        transaction_type != 'WEB' OR customer_id IS NOT NULL
-    )
+    CONSTRAINT chk_discount_not_exceed_total CHECK (discount_amount <= total_amount)
+
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
 COMMENT='Transaction headers with payment details';
 
@@ -234,9 +226,6 @@ CREATE TABLE bill_items (
     CONSTRAINT chk_quantity_positive CHECK (quantity > 0),
     CONSTRAINT chk_unit_price_non_negative CHECK (unit_price >= 0),
     CONSTRAINT chk_total_price_non_negative CHECK (total_price >= 0),
-    CONSTRAINT chk_total_price_calculation CHECK (
-        total_price = quantity * unit_price
-    ),
     CONSTRAINT chk_item_name_not_empty CHECK (TRIM(item_name) != '')
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
 COMMENT='Transaction line items with pricing details';
