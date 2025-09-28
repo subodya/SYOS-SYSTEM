@@ -97,16 +97,6 @@
         </configuration>
       </plugin>
 
-      <!-- Exec plugin (to run TestSuiteRunner manually) -->
-      <plugin>
-        <groupId>org.codehaus.mojo</groupId>
-        <artifactId>exec-maven-plugin</artifactId>
-        <version>3.5.1</version>
-        <configuration>
-          <mainClass>com.syos.TestSuiteRunner</mainClass>
-          <classpathScope>test</classpathScope>
-        </configuration>
-      </plugin>
     </plugins>
   </build>
 </project>

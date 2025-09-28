@@ -13,7 +13,8 @@ public class MenuSystem {
         System.out.println("5. Generate Reports");
         System.out.println("6. Manage Customers");
         System.out.println("7. Check Stock Levels");
-        System.out.println("8. Exit");
+        System.out.println("8. Perform Manual Reshelving");
+        System.out.println("9. Exit");
         System.out.println(StringUtils.repeat("=", 50));
     }
     
@@ -54,6 +55,14 @@ public class MenuSystem {
         System.out.println("1. Register New Customer");
         System.out.println("2. Search Customer");
         System.out.println("3. Authenticate Customer");
+        System.out.println("4. Back to Main Menu");
+        System.out.println(StringUtils.repeat("=", 45));
+    }
+    public void manualShelvingMenu() {
+        System.out.println("\n" + StringUtils.generateReportHeader("MANUAL RESHELVING", 45));
+        System.out.println("1. Move Stock to POS Shelf");
+        System.out.println("2. Move Stock to Web Shelf");
+        System.out.println("3. Check Stock Status");
         System.out.println("4. Back to Main Menu");
         System.out.println(StringUtils.repeat("=", 45));
     }

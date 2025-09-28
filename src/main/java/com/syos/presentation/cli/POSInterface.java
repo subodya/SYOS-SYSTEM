@@ -28,14 +28,18 @@ public class POSInterface {
     // Services
     private ReportService reportService;
     private StockLevelMonitor stockMonitor;
-    
+    private ManualShelvingService shelvingService;
+
     public POSInterface() throws SQLException {
         this.scanner = new Scanner(System.in);
         this.factory = ComponentFactory.getInstance();
         this.menuSystem = new MenuSystem();
         this.inputValidator = new InputValidator();
         this.consoleUtils = new ConsoleUtils();
-        
+        this.shelvingService = new ManualShelvingService(
+            factory.createInventoryRepository(),
+            factory.createItemRepository()
+        );        
         initializeServices();
     }
     
@@ -76,7 +80,8 @@ public class POSInterface {
                     case 5 -> generateReports();
                     case 6 -> manageCustomers();
                     case 7 -> checkStockLevels();
-                    case 8 -> {
+                    case 8 -> manualShelvingMenu();
+                    case 9 -> {
                         consoleUtils.printGoodbyeMessage();
                         return;
                     }
@@ -694,7 +699,132 @@ public class POSInterface {
             consoleUtils.printError("Error checking stock levels: " + e.getMessage());
         }
     }
+        //case 8 -> manualShelvingMenu();
     
+    private void manualShelvingMenu() throws SQLException {
+        while (true) {
+            System.out.println("\n=== Manual Shelving Menu ===");
+            System.out.println("1. Move Stock to POS Shelf");
+            System.out.println("2. Move Stock to Web Shelf");
+            System.out.println("3. Check Stock Status");
+            System.out.println("4. Trigger Auto-Reshelving");
+            System.out.println("5. Back to Main Menu");
+            System.out.print("Enter your choice: ");
+            
+            int choice = scanner.nextInt();
+            scanner.nextLine(); // consume newline
+            
+            try {
+                switch (choice) {
+                    case 1 -> moveStockToPOSShelf();
+                    case 2 -> moveStockToWebShelf();
+                    case 3 -> checkStockStatus();
+                    case 5 -> { return; }
+                    default -> System.out.println("Invalid choice. Please try again.");
+                }
+            } catch (Exception e) {
+                System.out.println("Error: " + e.getMessage());
+            }
+        }
+    }
+    
+    private void moveStockToPOSShelf() {
+        System.out.println("\n=== Move Stock to POS Shelf ===");
+        
+        try {
+            System.out.print("Enter item code: ");
+            String codeInput = scanner.nextLine().trim();
+            ItemCode itemCode = ItemCode.fromString(codeInput);
+            
+            // Show current stock status
+            ManualShelvingService.StockStatus status = shelvingService.getStockStatus(itemCode);
+            System.out.println("\nCurrent " + status);
+            
+            System.out.print("Enter quantity to move to POS shelf: ");
+            int quantity = scanner.nextInt();
+            scanner.nextLine(); // consume newline
+            
+            shelvingService.moveToShelfPOS(itemCode, new Quantity(quantity));
+            
+            // Show updated status
+            ManualShelvingService.StockStatus updatedStatus = shelvingService.getStockStatus(itemCode);
+            System.out.println("\nUpdated " + updatedStatus);
+            
+        } catch (Exception e) {
+            System.out.println("Error moving stock to POS shelf: " + e.getMessage());
+        }
+    }
+    
+    private void moveStockToWebShelf() {
+        System.out.println("\n=== Move Stock to Web Shelf ===");
+        
+        try {
+            System.out.print("Enter item code: ");
+            String codeInput = scanner.nextLine().trim();
+            ItemCode itemCode = ItemCode.fromString(codeInput);
+            
+            // Show current stock status
+            ManualShelvingService.StockStatus status = shelvingService.getStockStatus(itemCode);
+            System.out.println("\nCurrent " + status);
+            
+            System.out.print("Enter quantity to move to Web shelf: ");
+            int quantity = scanner.nextInt();
+            scanner.nextLine(); // consume newline
+            
+            shelvingService.moveToShelfWeb(itemCode, new Quantity(quantity));
+            
+            // Show updated status
+            ManualShelvingService.StockStatus updatedStatus = shelvingService.getStockStatus(itemCode);
+            System.out.println("\nUpdated " + updatedStatus);
+            
+        } catch (Exception e) {
+            System.out.println("Error moving stock to Web shelf: " + e.getMessage());
+        }
+    }
+    
+    private void checkStockStatus() {
+        System.out.println("\n=== Check Stock Status ===");
+        
+        try {
+            System.out.print("Enter item code (or 'all' for all items): ");
+            String input = scanner.nextLine().trim();
+            
+            if (input.equalsIgnoreCase("all")) {
+                showAllStockStatus();
+            } else {
+                ItemCode itemCode = ItemCode.fromString(input);
+                ManualShelvingService.StockStatus status = shelvingService.getStockStatus(itemCode);
+                System.out.println("\n" + status);
+            }
+            
+        } catch (Exception e) {
+            System.out.println("Error checking stock status: " + e.getMessage());
+        }
+    }
+    
+    private void showAllStockStatus() throws SQLException {
+        List<Item> allItems = factory.createItemRepository().findAll();
+        
+        System.out.printf("\n%-20s %-30s %-10s %-10s %-10s %-10s%n", 
+                         "Item Code", "Item Name", "Store", "POS", "Web", "Total");
+        System.out.println("=".repeat(90));
+        
+        for (Item item : allItems) {
+            ManualShelvingService.StockStatus status = shelvingService.getStockStatus(item.getItemCode());
+            System.out.printf("%-20s %-30s %-10s %-10s %-10s %-10s%n",
+                             status.getItemCode().getFullCode(),
+                             item.getItemName().length() > 30 ? 
+                                 item.getItemName().substring(0, 27) + "..." : 
+                                 item.getItemName(),
+                             status.getStoreQuantity(),
+                             status.getPosQuantity(),
+                             status.getWebQuantity(),
+                             status.getTotalQuantity());
+        }
+    }
+    
+
+
     public static void main(String[] args) {
         try {
             POSInterface pos = new POSInterface();
