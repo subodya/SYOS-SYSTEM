@@ -21,7 +21,6 @@ public abstract class BillProcessor {
         this.billRepository = billRepository;
     }
     
-    // Template method
     public final Bill processBill(List<BillItemRequest> itemRequests, 
                                  Money discountAmount, Money cashTendered, 
                                  Integer customerId) {

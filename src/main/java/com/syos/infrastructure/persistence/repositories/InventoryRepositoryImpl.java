@@ -4,39 +4,57 @@ import com.syos.domain.entities.BatchItem;
 import com.syos.domain.interfaces.IInventoryRepository;
 import com.syos.domain.valueobjects.*;
 import com.syos.infrastructure.persistence.DatabaseConnection;
+import com.syos.application.services.EnhancedManualShelvingService;
 import java.sql.*;
-import java.sql.Date;
 import java.time.LocalDate;
 import java.util.*;
+import java.sql.Date;
 
 public class InventoryRepositoryImpl implements IInventoryRepository {
     private final DatabaseConnection dbConnection;
+    private EnhancedManualShelvingService shelvingService;
     
     public InventoryRepositoryImpl() throws SQLException {
         this.dbConnection = DatabaseConnection.getInstance();
+    }
+    
+    // Set the shelving service for automatic reshelving
+    public void setShelvingService(EnhancedManualShelvingService shelvingService) {
+        this.shelvingService = shelvingService;
     }
     
     @Override
     public void saveBatch(BatchItem batch) {
         String sql = "INSERT INTO store_inventory (item_code, purchase_date, expiry_date, quantity, cost_price, status) VALUES (?, ?, ?, ?, ?, ?)";
         
-        try (PreparedStatement stmt = dbConnection.getConnection().prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+        try (PreparedStatement stmt = dbConnection.getConnection().prepareStatement(sql)) {
             stmt.setString(1, batch.getItemCode().getFullCode());
             stmt.setDate(2, Date.valueOf(batch.getPurchaseDate()));
             stmt.setDate(3, batch.getExpiryDate() != null ? Date.valueOf(batch.getExpiryDate()) : null);
             stmt.setInt(4, batch.getQuantity().getValue());
             stmt.setBigDecimal(5, batch.getCostPrice().getAmount());
-            stmt.setString(6, batch.getStatus().name());
+            stmt.setString(6, "STORE"); // Always save as STORE initially
             
             int rowsAffected = stmt.executeUpdate();
-            if (rowsAffected == 0) {
-                throw new SQLException("Creating batch failed, no rows affected.");
+            if (rowsAffected > 0) {
+                System.out.println("Inventory batch saved to store. Quantity: " + batch.getQuantity());
+                
+                // Trigger automatic reshelving if service is available
+                if (shelvingService != null) {
+                    shelvingService.performAutomaticReshelving(batch.getItemCode());
+                } else {
+                    System.out.println("Note: Automatic reshelving not available. Use manual reshelving menu.");
+                }
             }
             
         } catch (SQLException e) {
             throw new RuntimeException("Error saving batch: " + e.getMessage(), e);
         }
     }
+    
+   
+
+
     
     @Override
     public List<BatchItem> findByItemCode(ItemCode itemCode) {

@@ -1,5 +1,5 @@
 package com.syos.presentation.cli;
-
+import com.syos.application.services.EnhancedManualShelvingService;
 import com.syos.application.services.*;
 import com.syos.application.usecases.*;
 import com.syos.application.factories.ComponentFactory;
@@ -10,6 +10,7 @@ import com.syos.infrastructure.utils.*;
 import com.syos.presentation.validation.*;
 import java.util.*;
 import java.sql.SQLException;
+import java.time.LocalDate;
 
 public class POSInterface {
     private final Scanner scanner;
@@ -17,7 +18,8 @@ public class POSInterface {
     private final MenuSystem menuSystem;
     private final InputValidator inputValidator;
     private final ConsoleUtils consoleUtils;
-    
+    private EnhancedManualShelvingService enhancedShelvingService;
+
     // Use cases
     private CheckoutUseCase checkoutUseCase;
     private ItemManagementUseCase itemManagementUseCase;
@@ -28,7 +30,6 @@ public class POSInterface {
     // Services
     private ReportService reportService;
     private StockLevelMonitor stockMonitor;
-    private ManualShelvingService shelvingService;
 
     public POSInterface() throws SQLException {
         this.scanner = new Scanner(System.in);
@@ -36,7 +37,7 @@ public class POSInterface {
         this.menuSystem = new MenuSystem();
         this.inputValidator = new InputValidator();
         this.consoleUtils = new ConsoleUtils();
-        this.shelvingService = new ManualShelvingService(
+        this.enhancedShelvingService = new EnhancedManualShelvingService(
             factory.createInventoryRepository(),
             factory.createItemRepository()
         );        
@@ -70,7 +71,7 @@ public class POSInterface {
         while (true) {
             try {
                 menuSystem.displayMainMenu();
-                int choice = inputValidator.getIntInput("Enter your choice: ", 1, 8);
+                int choice = inputValidator.getIntInput("Enter your choice: ", 1, 9);
                 
                 switch (choice) {
                     case 1 -> processCheckout(false); // POS checkout
@@ -418,7 +419,7 @@ public class POSInterface {
             
             try {
                 switch (choice) {
-                    case 1 -> addInventoryBatch();
+                    case 1 -> addInventoryBatchEnhanced();
                     case 2 -> viewInventorySummary();
                     case 3 -> viewExpiredItems();
                     case 4 -> viewItemsExpiringSoon();
@@ -433,11 +434,27 @@ public class POSInterface {
         }
     }
     
-    private void addInventoryBatch() {
-        consoleUtils.printSectionHeader("Add Inventory Batch");
+private void addInventoryBatchEnhanced() {
+        consoleUtils.printSectionHeader("Add Inventory Batch (with Auto-Reshelving)");
         
         String itemCodeStr = inputValidator.getStringInput("Enter item code: ");
         ItemCode itemCode = ItemCode.fromString(itemCodeStr);
+        
+        // Validate item exists
+        try {
+            var itemOpt = factory.createItemRepository().findByCode(itemCode);
+            if (itemOpt.isEmpty()) {
+                consoleUtils.printError("Item not found: " + itemCode);
+                return;
+            }
+            
+            Item item = itemOpt.get();
+            consoleUtils.printInfo("Adding inventory for: " + item.getItemName());
+            
+        } catch (Exception e) {
+            consoleUtils.printError("Error validating item: " + e.getMessage());
+            return;
+        }
         
         int quantity = inputValidator.getIntInput("Enter quantity: ", 1, 10000);
         Money costPrice = inputValidator.getMoneyInput("Enter cost price: ");
@@ -445,52 +462,95 @@ public class POSInterface {
         String expiryDateStr = inputValidator.getOptionalStringInput("Enter expiry date (yyyy-MM-dd, or leave empty): ");
         
         try {
-            java.time.LocalDate purchaseDate = DateUtils.parseDate(purchaseDateStr);
-            java.time.LocalDate expiryDate = DateUtils.parseDate(expiryDateStr);
+            LocalDate purchaseDate = DateUtils.parseDate(purchaseDateStr);
+            LocalDate expiryDate = StringUtils.isEmpty(expiryDateStr) ? 
+                null : DateUtils.parseDate(expiryDateStr);
             
-            InventoryBatchDto batchDto = new InventoryBatchDto(
-                itemCode, purchaseDate, expiryDate, new Quantity(quantity), costPrice);
+            // Show current status before adding
+            var beforeStatus = enhancedShelvingService.getStockStatus(itemCode);
+            System.out.println("\nBefore adding inventory:");
+            System.out.println(beforeStatus);
             
-            stockManagementUseCase.addInventoryBatch(batchDto);
-            consoleUtils.printSuccess("Inventory batch added successfully!");
+            // Create and save batch
+            BatchItem batch = new BatchItem(0, itemCode, purchaseDate, expiryDate, 
+                                          new Quantity(quantity), costPrice);
+            
+            factory.createInventoryRepository().saveBatch(batch);
+            
+            // Trigger automatic reshelving
+            enhancedShelvingService.performAutomaticReshelving(itemCode);
+            
+            System.out.println("\nInventory batch added successfully!");
+            
+            // Show updated status
+            var afterStatus = enhancedShelvingService.getDetailedStockStatus(itemCode);
+            System.out.println("\nAfter adding inventory and auto-reshelving:");
+            System.out.println(afterStatus);
             
         } catch (Exception e) {
             consoleUtils.printError("Failed to add inventory batch: " + e.getMessage());
         }
     }
     
-    private void viewInventorySummary() {
-        consoleUtils.printSectionHeader("Inventory Summary");
+  private void viewInventorySummaryEnhanced() {
+        consoleUtils.printSectionHeader("Enhanced Inventory Summary");
         
         try {
             List<Item> allItems = itemManagementUseCase.getAllItems();
             
-            System.out.printf("%-20s %-30s %-12s %-12s %-12s %-12s%n", 
-                "Item Code", "Item Name", "Store", "POS Shelf", "Web Shelf", "Total");
-            System.out.println(StringUtils.repeat("-", 110));
+            System.out.printf("%-20s %-25s %-8s %-8s %-8s %-8s %-12s %-10s%n", 
+                "Item Code", "Item Name", "Store", "POS", "Web", "Total", "Reorder", "Status");
+            System.out.println(StringUtils.repeat("-", 120));
+            
+            int totalItems = 0;
+            int lowStockItems = 0;
+            int expiringItems = 0;
+            int expiredItems = 0;
             
             for (Item item : allItems) {
-                Quantity storeQty = factory.createInventoryRepository()
-                    .getTotalQuantityInStore(item.getItemCode());
-                Quantity posQty = factory.createInventoryRepository()
-                    .getTotalQuantityOnShelf(item.getItemCode(), BatchItem.BatchStatus.SHELF_POS);
-                Quantity webQty = factory.createInventoryRepository()
-                    .getTotalQuantityOnShelf(item.getItemCode(), BatchItem.BatchStatus.SHELF_WEB);
-                Quantity totalQty = storeQty.add(posQty).add(webQty);
+                var detailedStatus = enhancedShelvingService.getDetailedStockStatus(item.getItemCode());
+                totalItems++;
                 
-                System.out.printf("%-20s %-30s %-12s %-12s %-12s %-12s%n",
+                String status = "OK";
+                if (!detailedStatus.getExpiredItems().isEmpty()) {
+                    status = "EXPIRED";
+                    expiredItems++;
+                } else if (!detailedStatus.getItemsExpiringSoon().isEmpty()) {
+                    status = "EXPIRING";
+                    expiringItems++;
+                } else if (detailedStatus.getTotalQuantity().getValue() <= item.getReorderLevel().getValue()) {
+                    status = "LOW STOCK";
+                    lowStockItems++;
+                }
+                
+                System.out.printf("%-20s %-25s %-8s %-8s %-8s %-8s %-12s %-10s%n",
                     item.getItemCode(),
-                    StringUtils.truncate(item.getItemName(), 28),
-                    storeQty,
-                    posQty,
-                    webQty,
-                    totalQty);
+                    StringUtils.truncate(item.getItemName(), 23),
+                    detailedStatus.getStoreQuantity(),
+                    detailedStatus.getPosQuantity(),
+                    detailedStatus.getWebQuantity(),
+                    detailedStatus.getTotalQuantity(),
+                    item.getReorderLevel(),
+                    status);
+            }
+            
+            // Summary statistics
+            System.out.println(StringUtils.repeat("=", 120));
+            System.out.println("Summary:");
+            System.out.println("  Total Items: " + totalItems);
+            System.out.println("  Low Stock Items: " + lowStockItems);
+            System.out.println("  Items Expiring Soon: " + expiringItems);
+            System.out.println("  Expired Items: " + expiredItems);
+            
+            if (lowStockItems > 0 || expiringItems > 0 || expiredItems > 0) {
+                System.out.println("\nRecommendation: Run daily maintenance to address issues.");
             }
             
         } catch (Exception e) {
-            consoleUtils.printError("Error retrieving inventory summary: " + e.getMessage());
+            consoleUtils.printError("Error retrieving enhanced inventory summary: " + e.getMessage());
         }
     }
+    
     
     private void viewExpiredItems() {
         consoleUtils.printSectionHeader("Expired Items");
@@ -523,12 +583,36 @@ public class POSInterface {
         }
     }
     
-    private void viewItemsExpiringSoon() {
+  private void viewItemsExpiringSoonEnhanced() {
         consoleUtils.printSectionHeader("Items Expiring Soon (7 days)");
         
         try {
-            // This would need to be implemented in StockManagementUseCase
-            consoleUtils.printInfo("Feature under development - check expired items for now.");
+            List<BatchItem> expiringSoonItems = enhancedShelvingService.getItemsExpiringSoon();
+            
+            if (expiringSoonItems.isEmpty()) {
+                consoleUtils.printSuccess("No items expiring within 7 days!");
+                return;
+            }
+            
+            System.out.println("Found " + expiringSoonItems.size() + " batches expiring soon:");
+            System.out.printf("%-8s %-20s %-12s %-12s %-10s %-15s%n",
+                "Batch", "Item Code", "Expiry Date", "Days Left", "Quantity", "Location");
+            System.out.println(StringUtils.repeat("-", 85));
+            
+            for (BatchItem batch : expiringSoonItems) {
+                long daysLeft = java.time.temporal.ChronoUnit.DAYS.between(
+                    LocalDate.now(), batch.getExpiryDate());
+                
+                System.out.printf("%-8d %-20s %-12s %-12d %-10s %-15s%n",
+                    batch.getBatchId(),
+                    batch.getItemCode(),
+                    batch.getExpiryDate(),
+                    daysLeft,
+                    batch.getQuantity(),
+                    batch.getStatus());
+            }
+            
+            consoleUtils.printInfo("\nRecommendation: Move expiring items to shelves first for faster turnover.");
             
         } catch (Exception e) {
             consoleUtils.printError("Error retrieving items expiring soon: " + e.getMessage());
@@ -699,131 +783,406 @@ public class POSInterface {
             consoleUtils.printError("Error checking stock levels: " + e.getMessage());
         }
     }
-        //case 8 -> manualShelvingMenu();
     
-    private void manualShelvingMenu() throws SQLException {
+ private void manualShelvingMenu() throws SQLException {
         while (true) {
-            System.out.println("\n=== Manual Shelving Menu ===");
-            System.out.println("1. Move Stock to POS Shelf");
-            System.out.println("2. Move Stock to Web Shelf");
-            System.out.println("3. Check Stock Status");
-            System.out.println("4. Trigger Auto-Reshelving");
-            System.out.println("5. Back to Main Menu");
-            System.out.print("Enter your choice: ");
-            
-            int choice = scanner.nextInt();
-            scanner.nextLine(); // consume newline
+            displayEnhancedShelvingMenu();
+            int choice = inputValidator.getIntInput("Enter your choice: ", 1, 8);
             
             try {
                 switch (choice) {
-                    case 1 -> moveStockToPOSShelf();
-                    case 2 -> moveStockToWebShelf();
-                    case 3 -> checkStockStatus();
-                    case 5 -> { return; }
-                    default -> System.out.println("Invalid choice. Please try again.");
+                    case 1 -> moveStockToPOSShelfWithFIFO();
+                    case 2 -> moveStockToWebShelfWithFIFO();
+                    case 3 -> checkDetailedStockStatus();
+                    case 4 -> viewItemsExpiringSoon();
+                    case 5 -> handleExpiredItems();
+                    case 6 -> performDailyMaintenance();
+                    case 7 -> triggerAutomaticReshelving();
+                    case 8 -> { return; }
                 }
             } catch (Exception e) {
-                System.out.println("Error: " + e.getMessage());
+                consoleUtils.printError("Error: " + e.getMessage());
             }
+            
+            consoleUtils.waitForEnter();
         }
     }
     
-    private void moveStockToPOSShelf() {
-        System.out.println("\n=== Move Stock to POS Shelf ===");
+    private void displayEnhancedShelvingMenu() {
+        consoleUtils.printSectionHeader("Enhanced Manual Shelving");
+        System.out.println("1. Move Stock to POS Shelf (with FIFO)");
+        System.out.println("2. Move Stock to Web Shelf (with FIFO)");
+        System.out.println("3. Check Detailed Stock Status");
+        System.out.println("4. View Items Expiring Soon");
+        System.out.println("5. Handle Expired Items");
+        System.out.println("6. Perform Daily Maintenance");
+        System.out.println("7. Trigger Automatic Reshelving");
+        System.out.println("8. Back to Main Menu");
+        System.out.println(StringUtils.repeat("=", 40));
+    }
+    
+    private void moveStockToPOSShelfWithFIFO() {
+        consoleUtils.printSectionHeader("Move Stock to POS Shelf (FIFO Logic)");
         
         try {
-            System.out.print("Enter item code: ");
-            String codeInput = scanner.nextLine().trim();
+            String codeInput = inputValidator.getStringInput("Enter item code: ");
             ItemCode itemCode = ItemCode.fromString(codeInput);
             
-            // Show current stock status
-            ManualShelvingService.StockStatus status = shelvingService.getStockStatus(itemCode);
-            System.out.println("\nCurrent " + status);
+            // Show current detailed status
+            var detailedStatus = enhancedShelvingService.getDetailedStockStatus(itemCode);
+            System.out.println("\nCurrent Status:");
+            System.out.println(detailedStatus);
             
-            System.out.print("Enter quantity to move to POS shelf: ");
-            int quantity = scanner.nextInt();
-            scanner.nextLine(); // consume newline
+            int quantity = inputValidator.getIntInput("Enter quantity to move to POS shelf: ", 1, 10000);
             
-            shelvingService.moveToShelfPOS(itemCode, new Quantity(quantity));
+            enhancedShelvingService.moveToShelfPOSWithFIFO(itemCode, new Quantity(quantity));
             
             // Show updated status
-            ManualShelvingService.StockStatus updatedStatus = shelvingService.getStockStatus(itemCode);
-            System.out.println("\nUpdated " + updatedStatus);
+            var updatedStatus = enhancedShelvingService.getDetailedStockStatus(itemCode);
+            System.out.println("\nUpdated Status:");
+            System.out.println(updatedStatus);
             
         } catch (Exception e) {
-            System.out.println("Error moving stock to POS shelf: " + e.getMessage());
+            consoleUtils.printError("Error moving stock to POS shelf: " + e.getMessage());
         }
     }
     
-    private void moveStockToWebShelf() {
-        System.out.println("\n=== Move Stock to Web Shelf ===");
+    private void moveStockToWebShelfWithFIFO() {
+        consoleUtils.printSectionHeader("Move Stock to Web Shelf (FIFO Logic)");
         
         try {
-            System.out.print("Enter item code: ");
-            String codeInput = scanner.nextLine().trim();
+            String codeInput = inputValidator.getStringInput("Enter item code: ");
             ItemCode itemCode = ItemCode.fromString(codeInput);
             
-            // Show current stock status
-            ManualShelvingService.StockStatus status = shelvingService.getStockStatus(itemCode);
-            System.out.println("\nCurrent " + status);
+            // Show current detailed status
+            var detailedStatus = enhancedShelvingService.getDetailedStockStatus(itemCode);
+            System.out.println("\nCurrent Status:");
+            System.out.println(detailedStatus);
             
-            System.out.print("Enter quantity to move to Web shelf: ");
-            int quantity = scanner.nextInt();
-            scanner.nextLine(); // consume newline
+            int quantity = inputValidator.getIntInput("Enter quantity to move to Web shelf: ", 1, 10000);
             
-            shelvingService.moveToShelfWeb(itemCode, new Quantity(quantity));
+            enhancedShelvingService.moveToShelfWebWithFIFO(itemCode, new Quantity(quantity));
             
             // Show updated status
-            ManualShelvingService.StockStatus updatedStatus = shelvingService.getStockStatus(itemCode);
-            System.out.println("\nUpdated " + updatedStatus);
+            var updatedStatus = enhancedShelvingService.getDetailedStockStatus(itemCode);
+            System.out.println("\nUpdated Status:");
+            System.out.println(updatedStatus);
             
         } catch (Exception e) {
-            System.out.println("Error moving stock to Web shelf: " + e.getMessage());
+            consoleUtils.printError("Error moving stock to Web shelf: " + e.getMessage());
         }
     }
     
-    private void checkStockStatus() {
-        System.out.println("\n=== Check Stock Status ===");
+    private void checkDetailedStockStatus() {
+        consoleUtils.printSectionHeader("Detailed Stock Status Check");
         
         try {
-            System.out.print("Enter item code (or 'all' for all items): ");
-            String input = scanner.nextLine().trim();
+            String input = inputValidator.getStringInput("Enter item code (or 'all' for summary): ");
             
-            if (input.equalsIgnoreCase("all")) {
-                showAllStockStatus();
+            if ("all".equalsIgnoreCase(input)) {
+                showAllStockStatusEnhanced();
             } else {
                 ItemCode itemCode = ItemCode.fromString(input);
-                ManualShelvingService.StockStatus status = shelvingService.getStockStatus(itemCode);
-                System.out.println("\n" + status);
+                var detailedStatus = enhancedShelvingService.getDetailedStockStatus(itemCode);
+                System.out.println("\n" + detailedStatus);
+                
+                // Show batch details
+                showBatchDetails(itemCode);
             }
             
         } catch (Exception e) {
-            System.out.println("Error checking stock status: " + e.getMessage());
+            consoleUtils.printError("Error checking stock status: " + e.getMessage());
         }
     }
     
-    private void showAllStockStatus() throws SQLException {
+    private void showBatchDetails(ItemCode itemCode) {
+        try {
+            List<BatchItem> batches = factory.createInventoryRepository().findByItemCode(itemCode);
+            
+            if (batches.isEmpty()) {
+                consoleUtils.printInfo("No batches found for " + itemCode);
+                return;
+            }
+            
+            System.out.println("\nBatch Details:");
+            System.out.printf("%-8s %-12s %-12s %-10s %-12s %-15s%n",
+                "Batch", "Purchase", "Expiry", "Quantity", "Cost", "Status");
+            System.out.println(StringUtils.repeat("-", 80));
+            
+            for (BatchItem batch : batches) {
+                String expiryStr = batch.getExpiryDate() != null ? 
+                    batch.getExpiryDate().toString() : "Never";
+                String status = batch.getStatus().toString();
+                if (batch.isExpired()) status += " (EXPIRED)";
+                else if (batch.isExpiringSoon(7)) status += " (EXPIRING)";
+                
+                System.out.printf("%-8d %-12s %-12s %-10s %-12s %-15s%n",
+                    batch.getBatchId(),
+                    batch.getPurchaseDate(),
+                    expiryStr,
+                    batch.getQuantity(),
+                    batch.getCostPrice(),
+                    status);
+            }
+            
+        } catch (Exception e) {
+            consoleUtils.printError("Error showing batch details: " + e.getMessage());
+        }
+    }
+    private void showAllStockStatusEnhanced() throws SQLException {
         List<Item> allItems = factory.createItemRepository().findAll();
         
-        System.out.printf("\n%-20s %-30s %-10s %-10s %-10s %-10s%n", 
-                         "Item Code", "Item Name", "Store", "POS", "Web", "Total");
-        System.out.println("=".repeat(90));
+        System.out.printf("\n%-20s %-30s %-8s %-8s %-8s %-8s %-10s%n", 
+                         "Item Code", "Item Name", "Store", "POS", "Web", "Total", "Status");
+        System.out.println(StringUtils.repeat("=", 100));
         
         for (Item item : allItems) {
-            ManualShelvingService.StockStatus status = shelvingService.getStockStatus(item.getItemCode());
-            System.out.printf("%-20s %-30s %-10s %-10s %-10s %-10s%n",
-                             status.getItemCode().getFullCode(),
+            var detailedStatus = enhancedShelvingService.getDetailedStockStatus(item.getItemCode());
+            
+            String statusFlag = "";
+            if (!detailedStatus.getExpiredItems().isEmpty()) {
+                statusFlag = "EXPIRED";
+            } else if (!detailedStatus.getItemsExpiringSoon().isEmpty()) {
+                statusFlag = "EXPIRING";
+            } else if (detailedStatus.getTotalQuantity().getValue() <= item.getReorderLevel().getValue()) {
+                statusFlag = "LOW";
+            } else {
+                statusFlag = "OK";
+            }
+            
+            System.out.printf("%-20s %-30s %-8s %-8s %-8s %-8s %-10s%n",
+                             detailedStatus.getItemCode().getFullCode(),
                              item.getItemName().length() > 30 ? 
                                  item.getItemName().substring(0, 27) + "..." : 
                                  item.getItemName(),
-                             status.getStoreQuantity(),
-                             status.getPosQuantity(),
-                             status.getWebQuantity(),
-                             status.getTotalQuantity());
+                             detailedStatus.getStoreQuantity(),
+                             detailedStatus.getPosQuantity(),
+                             detailedStatus.getWebQuantity(),
+                             detailedStatus.getTotalQuantity(),
+                             statusFlag);
         }
     }
     
-
+    private void viewItemsExpiringSoon() {
+        consoleUtils.printSectionHeader("Items Expiring Soon (7 days)");
+        
+        try {
+            List<BatchItem> expiringSoonItems = enhancedShelvingService.getItemsExpiringSoon();
+            
+            if (expiringSoonItems.isEmpty()) {
+                consoleUtils.printSuccess("No items expiring within 7 days!");
+                return;
+            }
+            
+            System.out.println("Found " + expiringSoonItems.size() + " batches expiring soon:");
+            System.out.printf("%-8s %-20s %-12s %-12s %-10s %-15s%n",
+                "Batch", "Item Code", "Expiry Date", "Days Left", "Quantity", "Location");
+            System.out.println(StringUtils.repeat("-", 85));
+            
+            for (BatchItem batch : expiringSoonItems) {
+                long daysLeft = java.time.temporal.ChronoUnit.DAYS.between(
+                    LocalDate.now(), batch.getExpiryDate());
+                
+                System.out.printf("%-8d %-20s %-12s %-12d %-10s %-15s%n",
+                    batch.getBatchId(),
+                    batch.getItemCode(),
+                    batch.getExpiryDate(),
+                    daysLeft,
+                    batch.getQuantity(),
+                    batch.getStatus());
+            }
+            
+            consoleUtils.printInfo("\nRecommendation: Move expiring items to shelves first for faster turnover.");
+            
+        } catch (Exception e) {
+            consoleUtils.printError("Error retrieving items expiring soon: " + e.getMessage());
+        }
+    }
+    
+    private void handleExpiredItems() {
+        consoleUtils.printSectionHeader("Handle Expired Items");
+        
+        try {
+            enhancedShelvingService.handleExpiredItems();
+            consoleUtils.printSuccess("Expired items handling completed!");
+            
+        } catch (Exception e) {
+            consoleUtils.printError("Error handling expired items: " + e.getMessage());
+        }
+    }
+    
+    private void performDailyMaintenance() {
+        consoleUtils.printSectionHeader("Daily Maintenance Operations");
+        
+        String confirmation = inputValidator.getStringInput(
+            "This will perform complete system maintenance. Continue? (yes/no): ");
+        
+        if (!"yes".equalsIgnoreCase(confirmation)) {
+            consoleUtils.printInfo("Daily maintenance cancelled.");
+            return;
+        }
+        
+        try {
+            System.out.println("Starting comprehensive daily maintenance...\n");
+            enhancedShelvingService.performDailyMaintenance();
+            
+            consoleUtils.printSuccess("\nDaily maintenance completed successfully!");
+            
+        } catch (Exception e) {
+            consoleUtils.printError("Error during daily maintenance: " + e.getMessage());
+        }
+    }
+    
+    private void triggerAutomaticReshelving() {
+        consoleUtils.printSectionHeader("Trigger Automatic Reshelving");
+        
+        try {
+            String input = inputValidator.getStringInput("Enter item code (or 'all' for all items): ");
+            
+            if ("all".equalsIgnoreCase(input)) {
+                List<Item> allItems = factory.createItemRepository().findAll();
+                int processed = 0;
+                
+                for (Item item : allItems) {
+                    var status = enhancedShelvingService.getStockStatus(item.getItemCode());
+                    if (status.getStoreQuantity().getValue() > 0) {
+                        enhancedShelvingService.performAutomaticReshelving(item.getItemCode());
+                        processed++;
+                    }
+                }
+                
+                consoleUtils.printSuccess("Automatic reshelving completed for " + processed + " items");
+                
+            } else {
+                ItemCode itemCode = ItemCode.fromString(input);
+                enhancedShelvingService.performAutomaticReshelving(itemCode);
+                
+                // Show updated status
+                var updatedStatus = enhancedShelvingService.getDetailedStockStatus(itemCode);
+                System.out.println("\nUpdated Status:");
+                System.out.println(updatedStatus);
+            }
+            
+        } catch (Exception e) {
+            consoleUtils.printError("Error triggering automatic reshelving: " + e.getMessage());
+        }
+    }
+    
+    // Enhanced inventory management methods
+    private void addInventoryBatch() {
+        consoleUtils.printSectionHeader("Add Inventory Batch (with Auto-Reshelving)");
+        
+        String itemCodeStr = inputValidator.getStringInput("Enter item code: ");
+        ItemCode itemCode = ItemCode.fromString(itemCodeStr);
+        
+        // Validate item exists
+        try {
+            var itemOpt = factory.createItemRepository().findByCode(itemCode);
+            if (itemOpt.isEmpty()) {
+                consoleUtils.printError("Item not found: " + itemCode);
+                return;
+            }
+            
+            Item item = itemOpt.get();
+            consoleUtils.printInfo("Adding inventory for: " + item.getItemName());
+            
+        } catch (Exception e) {
+            consoleUtils.printError("Error validating item: " + e.getMessage());
+            return;
+        }
+        
+        int quantity = inputValidator.getIntInput("Enter quantity: ", 1, 10000);
+        Money costPrice = inputValidator.getMoneyInput("Enter cost price: ");
+        String purchaseDateStr = inputValidator.getStringInput("Enter purchase date (yyyy-MM-dd): ");
+        String expiryDateStr = inputValidator.getOptionalStringInput("Enter expiry date (yyyy-MM-dd, or leave empty): ");
+        
+        try {
+            java.time.LocalDate purchaseDate = DateUtils.parseDate(purchaseDateStr);
+            java.time.LocalDate expiryDate = StringUtils.isEmpty(expiryDateStr) ? 
+                null : DateUtils.parseDate(expiryDateStr);
+            
+            // Show current status before adding
+            var beforeStatus = enhancedShelvingService.getStockStatus(itemCode);
+            System.out.println("\nBefore adding inventory:");
+            System.out.println(beforeStatus);
+            
+            // Create and save batch
+            BatchItem batch = new BatchItem(0, itemCode, purchaseDate, expiryDate, 
+                                          new Quantity(quantity), costPrice);
+            
+            factory.createInventoryRepository().saveBatch(batch);
+            
+            // The enhanced repository should automatically trigger reshelving
+            System.out.println("\nInventory batch added successfully!");
+            
+            // Show updated status
+            var afterStatus = enhancedShelvingService.getDetailedStockStatus(itemCode);
+            System.out.println("\nAfter adding inventory and auto-reshelving:");
+            System.out.println(afterStatus);
+            
+        } catch (Exception e) {
+            consoleUtils.printError("Failed to add inventory batch: " + e.getMessage());
+        }
+    }
+    
+    private void viewInventorySummary() {
+        consoleUtils.printSectionHeader("Enhanced Inventory Summary");
+        
+        try {
+            List<Item> allItems = itemManagementUseCase.getAllItems();
+            
+            System.out.printf("%-20s %-25s %-8s %-8s %-8s %-8s %-12s %-10s%n", 
+                "Item Code", "Item Name", "Store", "POS", "Web", "Total", "Reorder", "Status");
+            System.out.println(StringUtils.repeat("-", 120));
+            
+            int totalItems = 0;
+            int lowStockItems = 0;
+            int expiringItems = 0;
+            int expiredItems = 0;
+            
+            for (Item item : allItems) {
+                var detailedStatus = enhancedShelvingService.getDetailedStockStatus(item.getItemCode());
+                totalItems++;
+                
+                String status = "OK";
+                if (!detailedStatus.getExpiredItems().isEmpty()) {
+                    status = "EXPIRED";
+                    expiredItems++;
+                } else if (!detailedStatus.getItemsExpiringSoon().isEmpty()) {
+                    status = "EXPIRING";
+                    expiringItems++;
+                } else if (detailedStatus.getTotalQuantity().getValue() <= item.getReorderLevel().getValue()) {
+                    status = "LOW STOCK";
+                    lowStockItems++;
+                }
+                
+                System.out.printf("%-20s %-25s %-8s %-8s %-8s %-8s %-12s %-10s%n",
+                    item.getItemCode(),
+                    StringUtils.truncate(item.getItemName(), 23),
+                    detailedStatus.getStoreQuantity(),
+                    detailedStatus.getPosQuantity(),
+                    detailedStatus.getWebQuantity(),
+                    detailedStatus.getTotalQuantity(),
+                    item.getReorderLevel(),
+                    status);
+            }
+            
+            // Summary statistics
+            System.out.println(StringUtils.repeat("=", 120));
+            System.out.println("Summary:");
+            System.out.println("  Total Items: " + totalItems);
+            System.out.println("  Low Stock Items: " + lowStockItems);
+            System.out.println("  Items Expiring Soon: " + expiringItems);
+            System.out.println("  Expired Items: " + expiredItems);
+            
+            if (lowStockItems > 0 || expiringItems > 0 || expiredItems > 0) {
+                System.out.println("\nRecommendation: Run daily maintenance to address issues.");
+            }
+            
+        } catch (Exception e) {
+            consoleUtils.printError("Error retrieving enhanced inventory summary: " + e.getMessage());
+        }
+    }
 
     public static void main(String[] args) {
         try {
